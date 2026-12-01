@@ -89,6 +89,10 @@ const requestInput = document.querySelector("#storage-request");
 const requestMessage = document.querySelector("#request-message");
 const submissionMessage = document.querySelector("#submission-message");
 const SUBSCRIPTION_STORAGE_KEY = "data-vault.latest-subscription";
+const DRAFT_STORAGE_KEY = "data-vault.subscription-draft.v1";
+const draftStatus = document.querySelector("#draft-status");
+let draftReady = false;
+let draftSubmissionState = "idle";
 let isSubmitting = false;
 const panels = [...document.querySelectorAll(".flow-panel")];
 const progressItems = [...document.querySelectorAll(".flow-progress li")];
@@ -122,6 +126,8 @@ const showStep = (step, moveFocus = true) => {
   document.querySelector("#flow-status").textContent = `${step + 1} / 4단계 · ${stageNames[step]}`;
   document.querySelector(".flow-reset").hidden = step === 3 || (step === 0 && !touched.capacity && !touched.email && !touched.request && !requestToggle.checked);
   if (moveFocus) panels[step].querySelector("h3").focus();
+  if (step < 2) draftSubmissionState = "idle";
+  if (draftReady && step < 3) saveDraft();
 };
 
 const setFieldState = (field, message, type, text) => {
@@ -161,6 +167,90 @@ const validate = (showAllErrors = false) => {
   reviewButton.textContent = valid ? "입력 내용 확인하기" : "필수 항목 확인하기";
   return valid;
 };
+
+function setDraftStatus(text, warning = false) {
+  if (draftStatus.textContent !== text) draftStatus.textContent = text;
+  draftStatus.classList.toggle("is-warning", warning);
+}
+
+function saveDraft() {
+  if (!draftReady || currentStep === 3) return;
+  try {
+    // 검증 전의 값도 보관해 미완성 입력과 숨겨둔 추가 요청까지 복구합니다.
+    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({
+      version: 1, step: currentStep, capacity: capacitySelect.value,
+      email: emailInput.value, includeRequest: requestToggle.checked,
+      request: requestInput.value, touched: { ...touched }, submission: draftSubmissionState,
+    }));
+    setDraftStatus("작성 내용을 이 탭에 임시 보관했습니다. 아직 신청은 완료되지 않았습니다.");
+  } catch {
+    setDraftStatus("임시 보관을 하지 못했습니다. 지금 화면에서 계속 작성할 수 있지만, 새로고침하면 최근 입력이 사라질 수 있습니다. 브라우저의 사이트 저장 권한을 확인해 주세요.", true);
+  }
+}
+
+function clearDraft(message) {
+  try {
+    sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    setDraftStatus(message);
+  } catch {
+    setDraftStatus("임시 보관 내용을 지우지 못했습니다. 새로고침하면 이전 작성 화면이 나타날 수 있으니 브라우저의 사이트 저장 권한을 확인해 주세요.", true);
+  }
+}
+
+function renderReview(values) {
+  document.querySelector("#review-capacity").textContent = plans[values.capacity].label;
+  document.querySelector("#review-email").textContent = values.email;
+  document.querySelector("#review-request").textContent = values.request;
+  document.querySelector("#review-request-row").hidden = !requestToggle.checked;
+  submissionMessage.textContent = "내용이 맞으면 ‘소식 신청하기’를 눌러주세요.";
+  submissionMessage.classList.remove("is-error");
+  confirmButton.textContent = "소식 신청하기";
+}
+
+function restoreDraft() {
+  let raw;
+  try { raw = sessionStorage.getItem(DRAFT_STORAGE_KEY); }
+  catch {
+    setDraftStatus("임시 작성 내용을 읽을 수 없습니다. 브라우저의 사이트 저장 권한을 확인해 주세요. 새 신청을 작성하는 것은 가능합니다.", true);
+    return false;
+  }
+  if (raw === null) return false;
+  let draft;
+  try {
+    draft = JSON.parse(raw);
+    if (!draft || draft.version !== 1 || ![0, 1, 2].includes(draft.step) ||
+        !["", "10", "100", "1000"].includes(draft.capacity) || typeof draft.email !== "string" ||
+        typeof draft.request !== "string" || typeof draft.includeRequest !== "boolean" ||
+        !draft.touched || !["capacity", "email", "request"].every((key) => typeof draft.touched[key] === "boolean") ||
+        !["idle", "pending", "failed"].includes(draft.submission)) throw new Error("Invalid draft");
+  } catch {
+    clearDraft("임시 작성 내용의 형식이 맞지 않아 복구하지 못했습니다. 새로 작성해 주세요.");
+    draftStatus.classList.add("is-warning");
+    return false;
+  }
+  capacitySelect.value = draft.capacity;
+  emailInput.value = draft.email;
+  requestToggle.checked = draft.includeRequest;
+  requestInput.value = draft.request;
+  touched = { ...draft.touched };
+  syncRequestField();
+  const valid = validate();
+  const step = draft.step === 2 && !valid ? 1 : draft.step;
+  if (step === 2) renderReview(getValues());
+  showStep(step, false);
+  draftSubmissionState = step === 2 ? draft.submission : "idle";
+  setSubmitting(false);
+  confirmButton.disabled = false;
+  setDraftStatus(`작성하던 ${stageNames[step]} 단계와 입력 내용을 복구했습니다. 아직 신청은 완료되지 않았습니다.${draft.step === 2 && !valid ? " 입력 조건을 다시 확인해 주세요." : ""}`);
+  if (step === 2 && draft.submission !== "idle") {
+    submissionMessage.textContent = draft.submission === "pending"
+      ? "저장 중 화면이 새로고침되어 완료 여부를 확인하지 못했습니다. 신청 내용을 확인한 뒤 다시 신청해 주세요."
+      : "이전 신청 저장에 실패했습니다. 작성 내용은 복구되었습니다. 브라우저의 사이트 저장 권한을 확인한 뒤 다시 시도해 주세요.";
+    submissionMessage.classList.add("is-error");
+    confirmButton.textContent = "다시 신청하기";
+  }
+  return true;
+}
 
 document.querySelector("#start-button").addEventListener("click", () => {
   if (currentStep === 0 && !isSubmitting) showStep(1);
@@ -203,13 +293,8 @@ subscribeForm.addEventListener("submit", async (event) => {
     return;
   }
   // textContent로 사용자 입력을 문자열로만 표시합니다.
-  document.querySelector("#review-capacity").textContent = plans[values.capacity].label;
-  document.querySelector("#review-email").textContent = values.email;
-  document.querySelector("#review-request").textContent = values.request;
-  document.querySelector("#review-request-row").hidden = !requestToggle.checked;
-  submissionMessage.textContent = "내용이 맞으면 ‘소식 신청하기’를 눌러주세요.";
-  submissionMessage.classList.remove("is-error");
-  confirmButton.textContent = "소식 신청하기";
+  renderReview(values);
+  draftSubmissionState = "idle";
   showStep(2);
 });
 
@@ -227,6 +312,8 @@ const saveSubscription = async (values) => {
 };
 
 const submitSubscription = async (values) => {
+  draftSubmissionState = "pending";
+  saveDraft();
   setSubmitting(true);
   confirmButton.textContent = "신청 저장 중…";
   submissionMessage.textContent = "신청 내용을 저장하고 있습니다. 잠시만 기다려주세요.";
@@ -240,8 +327,11 @@ const submitSubscription = async (values) => {
     document.querySelector("#complete-message").textContent = `${values.email} 주소로 소식 신청이 완료되었습니다.`;
     confirmButton.textContent = "신청 완료";
     showStep(3);
+    clearDraft("신청을 저장하고 임시 작성 내용을 지웠습니다.");
     if (!vault.hidden) prepareVault();
   } catch {
+    draftSubmissionState = "failed";
+    saveDraft();
     submissionMessage.textContent = "신청 내용을 저장하지 못했습니다. 입력한 내용은 유지됩니다. 브라우저의 사이트 저장 권한을 확인한 뒤 다시 시도해 주세요.";
     submissionMessage.classList.add("is-error");
     confirmButton.textContent = "다시 신청하기";
@@ -253,6 +343,7 @@ const submitSubscription = async (values) => {
 
 const restartFlow = () => {
   if (isSubmitting) return;
+  draftReady = false;
   subscribeForm.reset();
   syncRequestField();
   setSubmitting(false);
@@ -271,10 +362,15 @@ const restartFlow = () => {
   confirmButton.textContent = "소식 신청하기";
   validate();
   showStep(0);
+  clearDraft("입력값과 임시 작성 내용을 지웠습니다. 새 신청을 시작할 수 있습니다.");
+  draftReady = true;
   navigateToSection("subscribe", "replace", false);
 };
 document.querySelector("#restart-button").addEventListener("click", restartFlow);
 document.querySelector("#reset-progress").addEventListener("click", restartFlow);
+// 기존 검증 이벤트가 화면을 갱신한 뒤 원본 입력과 오류 표시 여부를 함께 저장합니다.
+subscribeForm.addEventListener("input", saveDraft);
+subscribeForm.addEventListener("change", saveDraft);
 validate();
 showStep(0, false);
 
@@ -634,5 +730,8 @@ window.addEventListener("scroll", () => {
   });
 }, { passive: true });
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+const draftRestored = restoreDraft();
+draftReady = true;
 updateMenu(false);
-restoreLocation();
+if (draftRestored) navigateToSection("subscribe", "replace", false);
+else restoreLocation();
